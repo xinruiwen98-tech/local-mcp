@@ -1,15 +1,12 @@
 import { escHtml as esc } from "/assets/markdown.js";
 
-export const PREVIEW_ROOMS_HIDDEN = true;
-
-export function renderRoomScopeBarMarkup({ scope = "all", roomCount = 0, copy = {}, icons = {} } = {}) {
-  if (PREVIEW_ROOMS_HIDDEN) return "";
+export function renderRoomScopeBarMarkup({ enabled = false, scope = "all", roomCount = 0, copy = {}, icons = {} } = {}) {
+  if (!enabled) return "";
   const c = copy || {};
   const tabs = [
     { id: "all", label: c.scopeAll || "All", disabled: false },
     { id: "groups", label: c.scopeGroups || "Groups", count: roomCount, disabled: false },
     { id: "direct", label: c.scopeDirect || "Direct", disabled: false },
-    { id: "managed", label: c.scopeManaged || "Hosted", disabled: true },
   ];
   return `
     <div class="room-scope-strip" id="room-scope-strip">
@@ -113,6 +110,7 @@ export function renderRoomItemMarkup(room, { activeRoomId = "", formatRelativeTi
 }
 
 export function renderRoomsListSectionMarkup({
+  enabled = false,
   rooms = [],
   activeRoomId = "",
   scope = "all",
@@ -121,7 +119,7 @@ export function renderRoomsListSectionMarkup({
   copy = {},
   icons = {},
 } = {}) {
-  if (PREVIEW_ROOMS_HIDDEN) return "";
+  if (!enabled) return "";
   if (scope === "direct") return "";
   const c = copy || {};
   const q = String(searchQuery || "").trim().toLowerCase();
@@ -141,13 +139,6 @@ export function renderRoomsListSectionMarkup({
             title="${esc(c.createRoomTitle || "New Collab Room")}"
             aria-label="${esc(c.createRoomTitle || "New Collab Room")}"
           >${icons.plus || "+"}<span>${esc(c.newRoomBtn || "Room")}</span></button>
-          <button
-            type="button"
-            class="btn btn-ghost btn-compact room-scope-act-btn"
-            data-action="room-open-templates-modal"
-            title="${esc(c.templatesTitle || "Bot Templates")}"
-            aria-label="${esc(c.templatesTitle || "Bot Templates")}"
-          >${icons.layers || ""}<span>${esc(c.templatesBtn || "Templates")}</span></button>
         </div>`
       : "";
 

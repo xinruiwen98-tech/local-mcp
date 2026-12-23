@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
+import path from "node:path";
 import { TERMINAL_TASK_STATUSES } from "../agents/store.js";
 import {
   WORKFLOW_PRESETS,
@@ -250,6 +251,7 @@ function buildFallbackEnhancedRoomPrompt({
 
 export function createRoomService({
   uiDb = null,
+  localWorkrooms = false,
   config = null,
   agentHub = null,
   peerGateway = null,
@@ -547,6 +549,28 @@ export function createRoomService({
     };
   }
 
+  function originalMember(input) {
+    const key = String(input.sessionKey || "").trim();
+    const { deviceId } = getSelfDeviceInfo();
+    if (!/^(codex|opencode):[^:\s]+$/.test(key) || (input.deviceId && input.deviceId !== deviceId) ||
+        input.botId || input.templateId || input.kind === "human" || input.memberOrigin === "external_contact") {
+      throw new Error("Choose a local Codex or OpenCode conversation.");
+    }
+    const s = sessionCtl?.listWorkroomSessions?.().find((item) => item.id === key);
+    if (!s || s.id !== key || s.engine + ":" + s.sessionId !== key || !s.cwd ||
+        s.archived || s.isSubagent || s.parentSessionId || s.status === "deleted" ||
+        config?.state?.disabledSessionEngines?.includes(s.engine) ||
+        (input.cwd && path.resolve(input.cwd) !== path.resolve(s.cwd)) ||
+        (input.sessionId && input.sessionId !== s.sessionId) || (input.engine && input.engine !== s.engine)) {
+      throw new Error("The original conversation or its project has changed. Select it again.");
+    }
+    return {
+      sessionKey: key, sessionId: s.sessionId, engine: s.engine, cwd: s.cwd, deviceId,
+      alias: input.alias || s.engine, displayName: input.displayName || s.title || s.engine,
+      role: input.role === "master" ? "master" : "worker",
+    };
+  }
+
   function createRoom({
     title,
     mode = "locked_master",
@@ -560,6 +584,18 @@ export function createRoomService({
     roomOrigin = "local",
     members = [],
   } = {}) {
+    if (localWorkrooms) {
+      requireAgentDispatchEnabled();
+      if (!Array.isArray(members) || !members.length) throw new Error("Choose at least one original conversation.");
+      members = members.map(originalMember);
+      if (new Set(members.map((m) => m.sessionKey)).size !== members.length) {
+        throw new Error("Each original conversation can only join once.");
+      }
+      mode = "open_mention";
+      roomOrigin = "local";
+      hostDeviceId = getSelfDeviceInfo().deviceId;
+      cwd = "";
+    }
     const ownerProfile = repo.getOwnerProfile();
     const self = getSelfDeviceInfo();
     const cleanHostId = String(hostDeviceId || "").trim() || self.deviceId;
@@ -706,6 +742,12 @@ export function createRoomService({
   function bindExistingSessionMember(roomId, input = {}, { validatedBot = null } = {}) {
     const room = repo.getRoom(roomId);
     if (!room) throw new Error(`Room not found: ${roomId}`);
+    if (localWorkrooms) {
+      input = originalMember(input);
+      if (repo.listMembers(roomId).some((m) => m.sessionKey === input.sessionKey)) {
+        throw new Error("This conversation is already a member.");
+      }
+    }
     if (input.botId && !validatedBot) throw new Error("Bot membership requires validated Bot identity.");
     const self = getSelfDeviceInfo();
     let engine = String(input.engine || "").trim();
@@ -1071,6 +1113,11 @@ export function createRoomService({
         `[ORCHESTRATOR_ONLY=true] Act strictly as room orchestrator: decompose tasks, delegate hands-on work via @<alias> or agent_dispatch(${hostDeviceArg}room_id="${room.id}"), verify worker outputs, and synthesize final results.`
       );
     }
+    if (localWorkrooms) {
+      lines.push("Reply in this conversation. Your final answer is returned to the local workroom. " +
+        "Room membership grants no extra permissions. Do not forward to other conversations.", "", String(prompt || "").trim());
+      return lines.join("\n");
+    }
     if (tpl?.policyMd) {
       lines.push(`[POLICY.md]\n${tpl.policyMd}`);
     }
@@ -1111,6 +1158,10 @@ export function createRoomService({
       ? String(member.cwd || "").trim()
       : member.cwd || room.cwd || config?.state?.allowedRoots?.[0] || process.cwd();
     const hasSession = Boolean(member.sessionId && !forceNewSession);
+    if (localWorkrooms) {
+      if (!hasSession || isRemote) throw new Error("An existing local conversation is required.");
+      originalMember(member);
+    }
     const targetArg = hasSession
       ? member.sessionKey || `${member.engine}:${member.sessionId}`
       : member.engine || "auto";
@@ -1170,9 +1221,12 @@ export function createRoomService({
         title: title || `[${room.title}] @${member.alias}`,
         from_agent: `room:${room.id}:${senderAlias}`,
       },
-      { caller: { id: `room:${room.id}:${senderAlias}` } }
+      { caller: { id: `room:${room.id}:${senderAlias}` }, ...(localWorkrooms ? { originalSessionKey: targetArg } : {}) }
     );
     const taskObj = res?.task || {};
+    if (localWorkrooms && (taskObj.engine !== member.engine || taskObj.sessionId !== member.sessionId || !taskObj.taskId)) {
+      throw new Error("Delivery could not be confirmed for the original conversation.");
+    }
     return {
       ok: true,
       remote: false,
@@ -1205,6 +1259,7 @@ export function createRoomService({
     if (isHumanMember(member)) {
       return { ok: false, error: "Cannot dispatch agent task to human member.", member };
     }
+    if (localWorkrooms && member.botId) return { ok: false, error: "Select an original session instead of a Bot.", member };
     if (member.botId && member.engine === "external") {
       try {
         if (typeof getExternalBotAdapter !== "function" || !isExternalBotMember({ botId: member.botId, roomId: room.id, memberId: member.id })) throw new Error("External Bot is unavailable.");
@@ -1273,7 +1328,7 @@ export function createRoomService({
       });
 
       const updatedMember = repo.updateMember(member.id, {
-        ...(dispatchRes.sessionId
+        ...(!localWorkrooms && dispatchRes.sessionId
           ? {
               sessionId: dispatchRes.sessionId,
               sessionKey: `${dispatchRes.engine || member.engine}:${dispatchRes.sessionId}`,
@@ -1372,6 +1427,7 @@ export function createRoomService({
   }
 
   async function fireOutboundWebhooks(roomId, eventName, payload) {
+    if (localWorkrooms) return;
     const triggers = repo
       .listTriggers(roomId)
       .filter((t) => t.enabled && t.triggerType === "webhook");
@@ -1671,7 +1727,7 @@ export function createRoomService({
       };
 
       // 1. Zero-Token local keyword / regex / slash declarative triggers
-      const roomTriggers = repo.listTriggers(room.id);
+      const roomTriggers = localWorkrooms ? [] : repo.listTriggers(room.id);
       const firedTriggerIds = [];
       for (const trg of roomTriggers) {
         if (!trg.enabled) continue;
@@ -1720,7 +1776,7 @@ export function createRoomService({
         parsedMentions.matchedMembers.every((m) => isHumanMember(m)) &&
         !parsedMentions.mentionMaster &&
         !parsedMentions.mentionAll;
-      if (targetsToWake.length === 0 && !mentionedOnlyHumans && liveRoom.mode === "locked_master" && master) {
+      if (!localWorkrooms && targetsToWake.length === 0 && !mentionedOnlyHumans && liveRoom.mode === "locked_master" && master) {
         addTarget(master, "locked_master_default");
       }
 
@@ -2201,6 +2257,7 @@ export function createRoomService({
     const latestChain = activeChain ? repo.getChain(activeChain.chainId) : null;
     const relayTargets = mentions.matchedMembers.filter((m) => !isHumanMember(m) && m.id !== member?.id);
     const relayAllowed = Boolean(
+      !localWorkrooms &&
       latestChain &&
         latestChain.status === "active" &&
         member &&
@@ -2292,6 +2349,12 @@ export function createRoomService({
       String(task._remoteOutputText || outputRead?.text || "").trim() ||
       String(task.error?.message || task.statusMessage || task.status).trim();
 
+    if (localWorkrooms && ((task.sessionId && task.sessionId !== member.sessionId) ||
+        (task.engine && task.engine !== member.engine))) {
+      repo.updateMember(member.id, { status: "error", currentTaskId: "" });
+      emit({ type: "room_updated", roomId: room.id, action: "session_mismatch" });
+      return;
+    }
     const nextSessionId = String(task.sessionId || member.sessionId || "").trim();
     const nextEngine = String(task.engine || member.engine || "").trim();
     const nextSessionKey = nextEngine && nextSessionId ? `${nextEngine}:${nextSessionId}` : member.sessionKey;
@@ -2399,6 +2462,7 @@ export function createRoomService({
     // Reverse wakeup to Master when a Worker finishes (via task_lifecycle triggers)
     const master = getMasterMember(room.id);
     if (
+      localWorkrooms ||
       binding.isArbitration ||
       !master ||
       updatedMember.id === master.id ||

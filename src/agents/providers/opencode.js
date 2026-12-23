@@ -700,7 +700,7 @@ export function createOpenCodeAdapter({
       }
       return { supported: false, reason: "no_live_opencode_http_server" };
     },
-    async pushMessage({ targetId, message, cwd, model = "", mode = "", profile = "", deliveryMode = "auto", taskId, store, bin: binOverride = "", env: envOverride = null }) {
+    async pushMessage({ targetId, message, cwd, model = "", mode = "", profile = "", deliveryMode = "auto", taskId, store, bin: binOverride = "", env: envOverride = null, originalSessionOnly = false }) {
       const targetCwd = resolveCwdPath(cwd);
       const cleanPermMode = resolveOpenCodePermissionMode(mode);
       const sessCtx =
@@ -720,6 +720,27 @@ export function createOpenCodeAdapter({
       const hasEnvOverrides = Object.keys(hostEnvOverrides).length > 0;
       const effectiveRunEnv = hasEnvOverrides ? { ...effectiveEnv, ...hostEnvOverrides } : effectiveEnv;
 
+      if (originalSessionOnly) {
+        if (!targetId || hasEnvOverrides) throw new Error("OpenCode original session is unavailable.");
+        const baseUrl = await probeServerUrl({ force: true, discoveredOnly: true });
+        if (!baseUrl) throw new Error("OpenCode Desktop is offline.");
+        const res = await runFetch(`${baseUrl}/session/${encodeURIComponent(targetId)}?directory=${encodeURIComponent(effectiveCwd)}`, {
+          method: "GET", headers: { accept: "application/json", ...buildOcAuthHeaders(effectiveRunEnv) },
+          redirect: "error", signal: AbortSignal.timeout(3000),
+        });
+        const body = res.ok ? await res.json() : null;
+        const current = body?.data || body;
+        const directory = current?.location?.directory || current?.directory;
+        if (current?.id !== targetId || current.parentID || current.time?.archived ||
+            ["spec-worker", "spec-verifier", "spec-auditor", "spec-advisor"].includes(current.agent) ||
+            !directory || resolveCwdPath(directory) !== effectiveCwd) {
+          throw new Error("OpenCode session or directory changed.");
+        }
+        return rpcRuntime.dispatchPrompt({
+          baseUrl, sessionId: targetId, prompt: message, cwd: effectiveCwd, model,
+          mode: cleanPermMode, deliveryMode, taskId, store, bin: targetBin,
+        });
+      }
       let activeUrl = rpcRuntime.getManagedUrl(hasEnvOverrides ? hostEnvOverrides : null) || (hasEnvOverrides ? "" : await probeServerUrl());
       if (!activeUrl && targetBin && targetId && (manageServerOption === true || profile === "rpc" || typeof spawnServer === "function" || (!hasMockTransport && typeof findBinOverride !== "function" && manageServerOption !== false))) {
         try {

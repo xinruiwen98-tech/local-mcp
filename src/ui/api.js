@@ -78,7 +78,7 @@ import { createRoomService } from "../rooms/service.js";
 import { createBotsHttpHandler } from "../bots/router.js";
 import { resolveTerminalDeliveryStatusFromTask } from "../bots/store.js";
 
-// Preview hides group rooms; keep src/rooms intact and disconnect route exposure here.
+// External room routes and unattended triggers stay disconnected in this fork.
 const ROOMS_FEATURE_ENABLED = false;
 import { createCodexMemorySummarizer } from "../bots/distill.js";
 import { resolveBotDataDir } from "../bots/catalog.js";
@@ -668,6 +668,7 @@ export function createUiRouter({
   resolvePeerCredential = null,
   androidUpdateProxy: providedAndroidUpdateProxy = null,
   roomService: providedRoomService = null,
+  enableLocalWorkrooms = process.env.LOCALMCP_WORKROOMS === "1",
   enableRoomScheduleTimer = true,
   shareStore: providedShareStore = null,
   fileShareStore: providedFileShareStore = null,
@@ -2255,6 +2256,7 @@ export function createUiRouter({
     providedRoomService ||
     createRoomService({
       uiDb: sessionCtl.uiDb || null,
+      localWorkrooms: enableLocalWorkrooms,
       config,
       agentHub,
       peerGateway,
@@ -2267,7 +2269,15 @@ export function createUiRouter({
       getBotStore: () => getBotStore(),
       getExternalBotAdapter: () => getExternalBotAdapter(),
       getExternalAuthority,
-      onEvent: (ev) => broadcastLiveEvent(ev),
+      onEvent: (ev) => {
+        if (enableLocalWorkrooms && ev.type?.startsWith("room_")) {
+          // Clients reload through the authenticated loopback route. Never
+          // broadcast the room ledger, member IDs or task contents to peers.
+          broadcastLiveEvent({ type: "room_updated", ownerOnly: true });
+        } else {
+          broadcastLiveEvent(ev);
+        }
+      },
       enableScheduleTimer: ROOMS_FEATURE_ENABLED && enableRoomScheduleTimer,
     });
   if (ROOMS_FEATURE_ENABLED && agentHub && typeof agentHub.setRoomService === "function" && !agentHub.roomService) {
@@ -2275,6 +2285,7 @@ export function createUiRouter({
   }
   const handleRoomsRoute = createRoomsHttpHandler({
     roomService,
+    localWorkrooms: enableLocalWorkrooms,
     sendJson: (res, status, payload) => sendJson(res, status, payload, SECURITY_HEADERS),
     readJsonBody,
   });
@@ -3960,13 +3971,21 @@ export function createUiRouter({
       return true;
     }
 
-    if (!ROOMS_FEATURE_ENABLED && pathname.startsWith("/api/ui/rooms")) {
+    const localWorkrooms = enableLocalWorkrooms && isOwner && !internalP2pAuth &&
+      !peerContext && !peerAuth && auth.isDirectLoopback(req) && config.state.allowAgents === true;
+    if (!ROOMS_FEATURE_ENABLED && !localWorkrooms && pathname.startsWith("/api/ui/rooms")) {
       sendJson(res, 404, { ok: false, error: "Not Found" }, SECURITY_HEADERS);
+      return true;
+    }
+    if (localWorkrooms && pathname === "/api/ui/rooms/originals" && req.method === "GET") {
+      sendJson(res, 200, { ok: true, sessions: sessionCtl.listWorkroomSessions() }, {
+        ...SECURITY_HEADERS, "Cache-Control": "no-store",
+      });
       return true;
     }
 
     if (
-      (ROOMS_FEATURE_ENABLED && pathname.startsWith("/api/ui/rooms")) ||
+      ((ROOMS_FEATURE_ENABLED || localWorkrooms) && pathname.startsWith("/api/ui/rooms")) ||
       pathname.startsWith("/api/ui/bot-templates") ||
       pathname.startsWith("/api/ui/questions") ||
       pathname.startsWith("/api/ui/policy")
@@ -4074,7 +4093,7 @@ export function createUiRouter({
       }
       const uiVersion = staticAssets.getVersion();
       const quota = sessionCtl.getQuotaCached?.() || null;
-      const rooms = ROOMS_FEATURE_ENABLED ? roomService.listRooms() : [];
+      const rooms = ROOMS_FEATURE_ENABLED || localWorkrooms ? roomService.listRooms() : [];
       const pendingQuestions = roomService.listPendingQuestions({ limit: 40 });
       const pendingQuestionCount = roomService.countPendingQuestions();
       const globalPolicy = roomService.getGlobalPolicy();
@@ -4088,6 +4107,7 @@ export function createUiRouter({
         uiVersion,
         config.state.configGeneration || 0,
         isDirectLoopbackReq ? "1" : "0",
+        localWorkrooms ? "workrooms" : "",
         listEtag,
         roomsSig,
         pendingQuestionCount,
@@ -4129,6 +4149,7 @@ export function createUiRouter({
           runningSendMode: sessionCtl.getRunningSendMode?.() || config.state.runningSendMode || "steer",
           agentIdleStopMinutes: Number(sessionCtl.getAgentIdleStopMinutes?.() ?? config.state.agentIdleStopMinutes ?? 0) || 0,
           isLoopback: isDirectLoopbackReq,
+          localWorkrooms,
           allowedRoots: config.state.allowedRoots,
           capabilities: effectiveCapabilities,
           ...(peerContext ? { peerPermission: peerContext.permission } : {}),

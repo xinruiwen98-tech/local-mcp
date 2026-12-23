@@ -1060,6 +1060,17 @@ export function createSessionController({
     };
   }
 
+  // Only expose entries from the local session index. Task history can outlive
+  // a deleted thread, so it must never be a fallback for room membership.
+  function listWorkroomSessions() {
+    return snapshotStore.getSnapshot().sortedList
+      .filter((s) => ["codex", "opencode"].includes(s.engine) && s.sessionId && s.cwd &&
+        s.id === s.engine + ":" + s.sessionId && !s.archived && !archivedSessions.has(s.id) &&
+        !s.isSubagent && !s.parentSessionId && !s.botId && s.status !== "deleted" &&
+        !config.state.disabledSessionEngines?.includes(s.engine))
+      .map((s) => ({ id: s.id, engine: s.engine, sessionId: s.sessionId, cwd: s.cwd, title: applyCustomTitle(s).title }));
+  }
+
   function resolveSessionTarget(id) {
     const cleanId = normalizeSessionLookupId(id);
     if (!cleanId) return { session: null, engines: [] };
@@ -3268,6 +3279,7 @@ export function createSessionController({
       return null;
     },
     resolveSessionTarget,
+    listWorkroomSessions,
     getKnownWorkspaces,
     getSessionSourceInfo,
     getQuotaOverview,

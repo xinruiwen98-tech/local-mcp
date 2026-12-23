@@ -1,4 +1,4 @@
-export function createRoomsHttpHandler({ roomService, sendJson, readJsonBody }) {
+export function createRoomsHttpHandler({ roomService, sendJson, readJsonBody, localWorkrooms = false }) {
   const roomMsgIdempotencyCache = new Map();
   const ROOM_MSG_IDEMPOTENCY_WINDOW_MS = 5 * 60 * 1000;
   const ROOM_MSG_IDEMPOTENCY_MAX = 256;
@@ -18,6 +18,11 @@ export function createRoomsHttpHandler({ roomService, sendJson, readJsonBody }) 
 
   return async function handleRoomsRoute(req, res, url, { isAuthenticated = false } = {}) {
     const pathname = url.pathname;
+    if (localWorkrooms && pathname.startsWith("/api/ui/rooms") &&
+        (!isAuthenticated || !/^\/api\/ui\/rooms(?:\/[\w-]+(?:\/(?:members(?:\/[\w-]+)?|messages(?:\/clear)?|context|kill))?)?$/.test(pathname))) {
+      sendJson(res, 404, { ok: false, error: "Not Found" });
+      return true;
+    }
 
     // Inbound webhook endpoint supports trigger-level token auth even without UI cookie
     const webhookMatch = pathname.match(/^\/api\/ui\/rooms\/([^/]+)\/webhooks\/([^/]+)$/);
@@ -194,6 +199,10 @@ export function createRoomsHttpHandler({ roomService, sendJson, readJsonBody }) 
         }
         if (req.method === "PATCH") {
           const body = await readJsonBody(req);
+          const allowed = ["title", "announcement", "masterMemberId", "pinned", "muted", "showMemberNicknames"];
+          if (localWorkrooms && Object.keys(body).some((key) => !allowed.includes(key))) {
+            throw new Error("Local workrooms use explicit mentions and bound project directories.");
+          }
           const detail = roomService.updateRoom(roomId, body || {});
           if (!detail) {
             sendJson(res, 404, { ok: false, error: "Room not found." });
@@ -219,6 +228,9 @@ export function createRoomsHttpHandler({ roomService, sendJson, readJsonBody }) 
         const roomId = decodeURIComponent(membersMatch[1]);
         const body = await readJsonBody(req);
         const mode = String(body?.mode || body?.kind || "bind").toLowerCase();
+        if (localWorkrooms && (mode !== "bind" || body?.botId || body?.templateId)) {
+          throw new Error("Only existing local sessions can join this workroom.");
+        }
         const member =
           mode === "human"
             ? roomService.addHumanMember(roomId, body || {})
@@ -248,6 +260,9 @@ export function createRoomsHttpHandler({ roomService, sendJson, readJsonBody }) 
         const memberId = decodeURIComponent(memberMatch[2]);
         if (req.method === "PATCH") {
           const body = await readJsonBody(req);
+          if (localWorkrooms && Object.keys(body).some((key) => !["setMaster", "nickname"].includes(key))) {
+            throw new Error("Rebind the original conversation to change its identity or project.");
+          }
           const member = roomService.updateMember(roomId, memberId, body || {});
           if (!member) {
             sendJson(res, 404, { ok: false, error: "Member not found." });

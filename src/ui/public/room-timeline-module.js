@@ -955,7 +955,7 @@ export function renderRoomComposerMarkup({
         id="room-composer-input"
         class="composer-textarea"
         rows="2"
-        placeholder="${esc(copy.composerPlaceholder || "Message group, @mention or /skill...")}"
+        placeholder="${esc((room.localWorkroom && copy.workroomPlaceholder) || copy.composerPlaceholder || "Message group, @mention or /skill...")}"
       >${esc(draft)}</textarea>
       <div class="composer-bar room-composer-bar">
         <div class="room-composer-bar-left">

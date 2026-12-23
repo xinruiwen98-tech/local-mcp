@@ -13133,6 +13133,35 @@ html.dark .toast-item.is-error {
 }
 
 /* Group Mesh & Declarative Triggers (ZENITH / ECLIPSE Industrial Modular UI) */
+.workroom-picker {
+  width: min(560px, 94vw);
+}
+
+.workroom-options {
+  max-height: min(40dvh, 380px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+}
+
+.workroom-option:not([hidden]) {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  cursor: pointer;
+}
+
+.workroom-option + .workroom-option { border-top: 1px solid var(--border); }
+.workroom-option input { accent-color: var(--gold); }
+.workroom-option:has(:checked), .workroom-option:hover {
+  background: color-mix(in srgb, var(--gold) 9%, transparent);
+}
+.workroom-session { display: grid; min-width: 0; gap: 3px; }
+.workroom-session > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.workroom-session > span { font-size: 13px; color: var(--muted); }
+
 .room-scope-strip {
   display: flex;
   flex-direction: column;
@@ -16704,7 +16733,6 @@ html.dark [data-member-tone="5"] {
   .cockpit-shell[data-mobile-tab="me"] .mobile-quick-add-wrap,
   .cockpit-shell[data-mobile-tab="connect"] .mobile-quick-add-wrap,
   .session-pane .pane-kicker,
-  .session-pane .room-scope-strip,
   .session-pane .filter-subrow {
     display: none !important;
   }

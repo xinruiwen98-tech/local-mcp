@@ -498,10 +498,14 @@ export function createCodexAdapter({
       }
       return { supported: false, reason: "no_active_codex_rpc_turn" };
     },
-    async pushMessage({ targetId = "", message, title = "", cwd, model = "", effort = "", mode = "", profile = "", deliveryMode = "auto", foreground = false, taskId, store, strictNativePermission = false, botContext = null, config: dispatchConfig = null }) {
+    async pushMessage({ targetId = "", message, title = "", cwd, model = "", effort = "", mode = "", profile = "", deliveryMode = "auto", foreground = false, taskId, store, strictNativePermission = false, originalSessionOnly = false, botContext = null, config: dispatchConfig = null }) {
       const effectiveConfig = dispatchConfig || config || null;
       const bin = findBin();
       const cliAuthed = Boolean(bin && inspectCodexAuth({ home: effectiveHome, env: effectiveEnv }).loggedIn);
+      if (originalSessionOnly) {
+        if (!bin || !isUuid(targetId) || !cliAuthed || foreground) throw new Error("Codex original thread is unavailable.");
+        profile = "rpc";
+      }
       if (strictNativePermission && (!bin || !targetId || !cliAuthed || foreground || !resolveCodexApprovalPolicy(mode))) {
         throw new Error("Codex native permission policy cannot be enforced for this session.");
       }
@@ -527,7 +531,7 @@ export function createCodexAdapter({
         cuaClient,
         message,
         title,
-        allowCuaFallback: !strictNativePermission,
+        allowCuaFallback: !strictNativePermission && !originalSessionOnly,
       });
       if (guard.cuaResult) return guard.cuaResult;
 

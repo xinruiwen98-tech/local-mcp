@@ -2671,7 +2671,7 @@ export class AgentHub {
       botContext = null,
       _committeeSubtask = false,
     },
-    { caller = null } = {}
+    { caller = null, originalSessionKey = "" } = {}
   ) {
     if (!String(prompt || "").trim()) {
       throw new Error("prompt is required.");
@@ -2761,6 +2761,15 @@ export class AgentHub {
 
     const forceNewSession = Boolean(new_session);
     const resolvedSpec = this._resolveTargetSpec({ cleanTarget, cleanEngine, forceNewSession });
+    // The local workroom passes the full bound key out of band. Never
+    // reinterpret it as a registered agent, a prefix or a new-session target.
+    if (originalSessionKey) {
+      if (resolvedSpec.kind !== "session" || !["codex", "opencode"].includes(resolvedSpec.engine) ||
+          resolvedSpec.engine + ":" + resolvedSpec.sessionId !== originalSessionKey) {
+        throw new Error("The bound conversation is no longer available.");
+      }
+      profile = "rpc";
+    }
     const registeredTarget = resolvedSpec.kind === "registered" ? resolvedSpec.registeredTarget : null;
     const checkQuotaBeforeDispatch = async (targetEngine) => this._checkQuotaBeforeDispatch(targetEngine, model);
     if (resolvedSpec.kind === "session" || resolvedSpec.kind === "engine" || registeredTarget?.engine) {
@@ -2833,6 +2842,9 @@ export class AgentHub {
       const isBusy = liveState.isBusy;
       const isWaiting = liveState.isWaiting;
       const extBusy = liveState.extBusy;
+      if (originalSessionKey && (isBusy || isWaiting)) {
+        throw new Error("The original conversation is busy. Try again after the current turn.");
+      }
 
       const enqueueHubTask = ({ priority = "normal", fallbackReason = "", hint = "" } = {}) => {
         const activeBlocker =
@@ -3164,7 +3176,10 @@ export class AgentHub {
         const fastProbe = Boolean(
           preProbe?.available && preProbe?.cliReady && preProbe?.transport && preProbe.transport !== "cua_ui"
         );
-        await provider.refreshProbe(fastProbe ? { fast: true } : undefined).catch(() => {});
+        const probeOptions = originalSessionKey && sessionSpec.engine === "opencode"
+          ? { discoveredOnly: true }
+          : fastProbe ? { fast: true } : undefined;
+        await provider.refreshProbe(probeOptions).catch(() => {});
       }
       const latestProbe = provider?.probe();
       const acpInfo = detectAcpAgent(sessionSpec.engine, { home: this.homeDir, env: this.env });
@@ -3174,7 +3189,7 @@ export class AgentHub {
           this.acpManager.hasCustomClientFactory
       );
       const useAcpSession = Boolean(
-        !provider?.usesCustomSpawnCli &&
+        !originalSessionKey && !provider?.usesCustomSpawnCli &&
           acpCapable &&
           (forceAcp ||
             latestProbe?.transport === "acp" ||
@@ -3292,6 +3307,7 @@ export class AgentHub {
           const isHumanUiRelay = resolvedFromAgent === "web-ui" && !resolvedReplyTo;
           const pushRes = await this.pushTask(provider, task, {
             targetId: sessionSpec.sessionId,
+            ...(originalSessionKey ? { originalSessionOnly: true } : {}),
             title: title || `Task ${task.taskId}`,
             message: isHumanUiRelay
               ? prompt

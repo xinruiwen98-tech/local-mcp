@@ -641,7 +641,7 @@ export function renderRoomRightPaneMarkup({
             <span class="room-member-device">${esc(devName)}</span>
           </div>
           ${
-            canManageRoom && m.memberOrigin !== "external_contact"
+            canManageRoom && !room.localWorkroom && m.memberOrigin !== "external_contact"
               ? `<div class="room-member-cwd-box">
                   <select
                     class="field-input room-member-cwd-select"
@@ -673,7 +673,7 @@ export function renderRoomRightPaneMarkup({
           }
           <div class="room-node-row-bot room-member-actions">
             ${
-              canManageRoom && modelOpts.length > 0
+              canManageRoom && !room.localWorkroom && modelOpts.length > 0
                 ? `<select
                     class="field-input room-member-model-select"
                     data-action="room-change-member-model"
@@ -886,7 +886,7 @@ export function renderRoomRightPaneMarkup({
         </div>
 
         ${
-          canManageRoom
+          canManageRoom && !room.localWorkroom
             ? `<details class="room-advanced-details" id="room-advanced-rules">
                 <summary class="room-advanced-summary">
                   <span class="room-manage-summary-left">${icons.shield || ""}<span>${esc(copy.groupManageLabel || "Group Admin")}</span></span>
@@ -1054,6 +1054,47 @@ export function renderRoomRightPaneMarkup({
 export function renderRoomModalsMarkup({ state, copy = {}, wbCopy = {}, icons = {}, engineLabel = (e) => e, renderEngineIcon = null, modelOptions = () => [], effortOptions = () => [], formatEffort = (e) => e, effortLabel = "Reasoning", defaultLabel = "Default", modelDefaultLabel = "Default" } = {}) {
   const modal = state.roomModal;
   if (!modal) return "";
+
+  if (modal === "local-create" || modal === "local-add") {
+    const adding = modal === "local-add";
+    const sessions = state.workroomCandidates || [];
+    return `<div class="modal-backdrop" data-action="close-modals">
+      <div class="modal-card room-modal-card workroom-picker" data-stop-prop="1" role="dialog" aria-modal="true" aria-labelledby="workroom-title">
+        <div class="modal-head hg-hatch">
+          <div class="modal-head-left">
+            <span class="modal-tag">${esc(copy.bindModalTag)}</span>
+            <h3 id="workroom-title" class="modal-title">${esc(adding ? copy.addMemberTitle : copy.createRoomTitle)}</h3>
+          </div>
+          <button type="button" class="btn btn-icon btn-compact" data-action="close-modals" aria-label="${esc(copy.cancelBtn)}">${icons.close}</button>
+        </div>
+        <form id="workroom-form" class="modal-form">
+          <div class="modal-body">
+            ${adding ? "" : `<label class="field-group">
+              <span class="field-label">${esc(copy.roomTitleLabel)}</span>
+              <input class="field-input" name="title" maxlength="100" placeholder="${esc(copy.roomTitlePlaceholder)}">
+            </label>`}
+            <label class="field-group">
+              <span class="field-label">${esc(copy.bindModalTitle)} · ${sessions.length}</span>
+              <input class="field-input" id="workroom-filter" type="search" autocomplete="off" placeholder="${esc(wbCopy.searchPlaceholder || copy.searchMembersPlaceholder)}">
+            </label>
+            <div class="workroom-options">
+              ${sessions.map((s) => `<label class="workroom-option" data-workroom-option>
+                <input type="${adding ? "radio" : "checkbox"}" name="sessionKey" value="${esc(s.id)}">
+                <span class="workroom-session" title="${esc(s.cwd)}">
+                  <strong>${esc(s.title || s.sessionId)}</strong>
+                  <span>${esc(engineLabel(s.engine))} · ${esc(s.sessionId.slice(-6))} · ${esc(s.cwd)}</span>
+                </span>
+              </label>`).join("")}
+            </div>
+          </div>
+          <div class="modal-foot">
+            <button type="button" class="btn" data-action="close-modals">${esc(copy.cancelBtn)}</button>
+            <button type="submit" class="btn btn-gold" ${sessions.length ? "" : "disabled"}>${esc(adding ? copy.addMemberConfirmBtn : copy.createBtn)}<span id="workroom-count"></span></button>
+          </div>
+        </form>
+      </div>
+    </div>`;
+  }
 
   if (modal === "create-room") {
     const selectedCount = state.roomPickerSelected instanceof Map ? state.roomPickerSelected.size : 0;

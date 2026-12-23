@@ -7,6 +7,7 @@ import path from "node:path";
 import { createRequire } from "node:module";
 import test from "node:test";
 
+import { createSessionController } from "../../src/ui/sessions.js";
 import { ACP_AGENT_CATALOG } from "../../src/agents/acp-registry.js";
 import { inferEngineFromBinNames } from "../../src/agents/embedded-runtimes.js";
 import { getEngineModelCatalogSync } from "../../src/agents/model-catalog.js";
@@ -15,7 +16,7 @@ import {
   findBundledAppExecutable,
   findBundledOpenCodeCandidates,
 } from "../../src/agents/providers/bin-resolve.js";
-import { createOpenCodeAdapter } from "../../src/agents/providers/opencode.js";
+import { createOpenCodeAdapter, discoverLoopbackUrlsForProcess } from "../../src/agents/providers/opencode.js";
 import {
   buildOpenCodeAuthHeaders,
   readOpenCodeServicePassword,
@@ -135,6 +136,109 @@ test("OpenCode 2.x Rune desktop & CLI binary discovery (Windows + macOS + ACP ca
   assert.ok(acpDef.binNames.includes("opencode-cli"), "ACP catalog binNames must include opencode-cli");
   const acpExtras = acpDef.extraPaths({ home, env, platform: "win32" });
   assert.ok(acpExtras.includes(bundledCli), "ACP extraPaths must include @opencode-aidesktop/opencode-cli.exe");
+});
+
+test("Windows discovers the ai.opencode.desktop install without a bundled CLI", async (t) => {
+  const home = await makeTempDir(t);
+  const env = { LOCALAPPDATA: home, ProgramFiles: home };
+  const dir = path.join(home, "Programs", "ai.opencode.desktop");
+  await mkdir(dir, { recursive: true });
+  const exe = path.join(dir, "opencode-desktop.exe");
+  await writeFile(exe, "");
+  assert.equal(findBundledAppExecutable("opencode", { platform: "win32", home, env }), exe);
+});
+
+test("Windows shares in-flight process probes and isolates listeners by exact image and PID", async () => {
+  let scans = 0;
+  let fallbacks = 0;
+  const run = async (cmd, args, opts) => {
+    assert.equal(opts.windowsHide, true);
+    if (cmd === "powershell.exe") {
+      scans++;
+      if (scans !== 2) throw new Error("PowerShell unavailable");
+      return { stdout: '"ProcessName","Id"\r\n"OpenCode-CLI","42"\r\n"mimo","44"\r\n"other-opencode","45"' };
+    }
+    if (cmd === "tasklist") {
+      if (++fallbacks === 1) throw new Error("tasklist timed out");
+      return { stdout: '"OpenCode.EXE","42","Console"' };
+    }
+    assert.equal(cmd, "netstat");
+    return { stdout: [
+      "TCP 127.0.0.1:4123 0.0.0.0:0 LISTENING 42",
+      "TCP 127.0.0.1:4124 0.0.0.0:0 LISTENING 44",
+      "TCP 127.0.0.1:4125 0.0.0.0:0 LISTENING 45",
+      "TCP 127.0.0.1:4126 0.0.0.0:0 ESTABLISHED 42",
+    ].join("\r\n") };
+  };
+  const discover = (cacheKey, winImageNames) =>
+    discoverLoopbackUrlsForProcess({ cacheKey, winImageNames, platform: "win32", run });
+  const oc = () => discover("test-oc", ["opencode.exe", "opencode-cli.exe"]);
+  assert.deepEqual(await oc(), []);
+  const [opencode, mimo] = await Promise.all([oc(), discover("test-mimo", ["mimo.exe"])]);
+  assert.equal(scans, 2, "a timeout must not poison the cache, and a concurrent retry uses one snapshot");
+  assert.deepEqual(opencode, ["http://127.0.0.1:4123"]);
+  assert.deepEqual(mimo, ["http://127.0.0.1:4124"]);
+  assert.deepEqual(await discover("test-fallback", ["opencode.exe"]), opencode);
+  assert.equal(fallbacks, 2);
+});
+
+test("automatic desktop discovery never probes configured or guessed ports", async (t) => {
+  const urls = [];
+  const adapter = createOpenCodeAdapter({
+    homeDir: await makeTempDir(t),
+    env: { OPENCODE_SERVER_URL: "http://127.0.0.1:4567" },
+    fetchImpl: async (url) => {
+      urls.push(url);
+      return new Response("[]");
+    },
+  });
+  t.after(() => adapter.close());
+  await adapter.refreshProbe({ discoveredOnly: true });
+  assert.deepEqual(urls, []);
+  await adapter.refreshProbe();
+  assert.deepEqual(urls, ["http://127.0.0.1:4567/session"]);
+});
+
+test("OpenCode HTTP keeps the original session in a Unicode working directory without CLI fallback", async (t) => {
+  const home = await makeTempDir(t);
+  const cwd = path.join(home, "默认项目 #1 & 50%");
+  const requests = [];
+  const server = http.createServer((req, res) => {
+    const url = new URL(req.url, "http://localhost");
+    requests.push({ path: url.pathname, cwd: url.searchParams.get("directory"), header: req.headers["x-opencode-directory"] });
+    if (url.pathname.endsWith("/event")) return res.writeHead(404).end();
+    if (url.pathname.endsWith("/status")) return res.end(JSON.stringify({ ses_existing: { type: "busy" } }));
+    res.end("{}");
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => server.close());
+  const adapter = createOpenCodeAdapter({
+    homeDir: home, env: {}, manageServer: false,
+    probeServer: async () => "http://127.0.0.1:" + server.address().port + "/api",
+    findBin: () => "mock-opencode",
+    spawnCli: () => assert.fail("unexpected CLI fallback"),
+  });
+  t.after(() => adapter.close());
+  const targetId = "ses_existing";
+  const opts = { targetId, message: "test", cwd };
+  assert.equal((await adapter.pushMessage(opts)).transport, "opencode_http");
+  assert.equal((await adapter.steer(opts)).steered, true);
+  assert.equal((await adapter.getSessionStatus(targetId, { cwd })).busy, true);
+  await adapter.pushMessage({ ...opts, profile: "rpc" });
+  await adapter.cancel({ sessionId: targetId, cwd });
+  const scoped = requests.filter((r) => r.path !== "/api/global/event");
+  assert.deepEqual(scoped.map((r) => r.path), [
+    "/api/session/ses_existing/message", "/api/session/ses_existing/prompt_async", "/api/session/status",
+    "/api/event", "/api/session/ses_existing/prompt_async", "/api/session/ses_existing/abort",
+  ]);
+  for (const req of scoped) {
+    assert.equal(req.cwd, cwd);
+    assert.equal(req.header, undefined);
+  }
+  const ascii = path.resolve(path.parse(home).root, "ascii project");
+  await adapter.getSessionStatus(targetId, { cwd: ascii });
+  assert.equal(requests.at(-1).header, ascii);
+  assert.equal(requests.at(-1).cwd, ascii);
 });
 
 test("OpenCode 2.x HTTP probe rejects /session HTML SPA, reads service.json auth, and probes /api/session", async (t) => {
@@ -424,6 +528,45 @@ test("OpenCode SQLite v2 (session_v2/session_message/session_part) + mixed v1/v2
   assert.equal(ctx?.found, true);
   assert.equal(ctx?.kind, "sqlite");
   assert.ok(ctx?.cwd && path.resolve(ctx.cwd) === path.resolve(repoDir));
+
+  await t.test("opening a read-only session refreshes its transport without changing the transcript", async (t) => {
+    let refreshes = 0;
+    let cached = { engine: "opencode", desktopInstalled: true, available: false, supportsPush: false };
+    const provider = {
+      async refreshProbe(opts) {
+        assert.equal(opts.discoveredOnly, true);
+        refreshes++;
+      },
+      probe: () => ({ ...cached, available: true, supportsPush: true, transport: "opencode_http" }),
+    };
+    const controller = createSessionController({
+      homeDir: home, dbPath: path.join(home, "ui.sqlite"), env: {},
+      enableTurnIndexer: false, enableBackgroundSync: false,
+      config: { state: { allowAgents: true, allowedRoots: [repoDir], cwd: repoDir } },
+      agentHub: {
+        providers: new Map([["opencode", provider]]),
+        probeEngines({ force } = {}) {
+          if (force) cached = provider.probe();
+          return [cached];
+        },
+        store: { listTasks: () => [], listRegistered: () => [] },
+      },
+    });
+    t.after(() => controller.close());
+    controller.listSessions({ force: true });
+    const id = "opencode:ses_v2_main";
+    const first = controller.getSessionDetail(id).session;
+    assert.equal(first.canReply, false);
+    const opts = { version: first.version };
+    controller.getSessionDetail(id, opts);
+    await new Promise((resolve) => setImmediate(resolve));
+    const next = controller.getSessionDetail(id, opts);
+    assert.equal(refreshes, 1);
+    assert.equal(next.unchanged, false);
+    assert.equal(next.session.canReply, true);
+    assert.equal(next.session.transport, "opencode_http");
+    assert.equal(next.session.id, first.id);
+  });
 
   // Verify model catalog and project discovery also read v2 tables
   const catalog = getEngineModelCatalogSync({ homeDir: home, env: {} });

@@ -27,7 +27,7 @@ import {
   spawnAsyncCli,
 } from "./cli-runner.js";
 import { discoverLoopbackUrlsForProcess, parseOpenCodeLine } from "./opencode.js";
-import { buildOpenCodeAuthHeaders, createOpenCodeRpcRuntime } from "./opencode-rpc.js";
+import { buildOpenCodeAuthHeaders, createOpenCodeRpcRuntime, openCodeDirectoryHeaders } from "./opencode-rpc.js";
 
 const MIMO_PASSWORD_ENV_KEYS = ["MIMOCODE_SERVER_PASSWORD", "MIMO_SERVER_PASSWORD", "OPENCODE_SERVER_PASSWORD"];
 const MIMO_USERNAME_ENV_KEYS = ["MIMOCODE_SERVER_USERNAME", "MIMO_SERVER_USERNAME", "OPENCODE_SERVER_USERNAME"];
@@ -371,7 +371,7 @@ export function createMiMoAdapter({
             "content-type": "application/json",
             accept: "application/json",
             ...authHeaders(effectiveRunEnv),
-            ...(targetCwd ? { "x-opencode-directory": targetCwd } : {}),
+            ...openCodeDirectoryHeaders(targetCwd),
           };
           const createRes = await runFetch(`${activeUrl}/session${dirQuery}`, {
             method: "POST",
@@ -497,7 +497,7 @@ export function createMiMoAdapter({
           "content-type": "application/json",
           accept: "application/json",
           ...authHeaders(effectiveRunEnv),
-          ...(effectiveCwd ? { "x-opencode-directory": effectiveCwd } : {}),
+          ...openCodeDirectoryHeaders(effectiveCwd),
         };
         const ocModelObj =
           model && model.includes("/")
@@ -619,7 +619,7 @@ export function createMiMoAdapter({
             "content-type": "application/json",
             accept: "application/json",
             ...authHeaders(effectiveRunEnv),
-            ...(effectiveCwd ? { "x-opencode-directory": effectiveCwd } : {}),
+            ...openCodeDirectoryHeaders(effectiveCwd),
           };
           const ocModelObj =
             model && model.includes("/")

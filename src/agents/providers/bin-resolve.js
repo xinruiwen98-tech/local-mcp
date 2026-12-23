@@ -703,6 +703,7 @@ export function findBundledAppExecutable(
     opencode: platform === "win32"
       ? [
           path.join(localAppData, "Programs", "@opencode-aidesktop", "opencode-desktop.exe"),
+          path.join(localAppData, "Programs", "ai.opencode.desktop", "opencode-desktop.exe"),
           findNewestGlobFile(path.join(localAppData, "Programs"), "@opencode-ai", ["opencode-desktop.exe"]),
           path.join(localAppData, "Programs", "OpenCode", "OpenCode.exe"),
           path.join(progFiles, "OpenCode", "OpenCode.exe"),

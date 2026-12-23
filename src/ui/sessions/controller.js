@@ -2749,7 +2749,33 @@ export function createSessionController({
     };
   }
 
+  // The synchronous session snapshot can predate discovery of the desktop
+  // server. Opening a read-only conversation should not require agent_list.
+  let openCodeProbePending = false;
+  let nextOpenCodeProbeAt = 0;
+  async function refreshOpenCodeReplyCapability(snap, targetId) {
+    const session = snap.byKey.get(targetId);
+    const probe = snap.probeMap.get("opencode");
+    if (closed || !config.state.allowAgents || !session || session.canReply || session.isSubagent ||
+        !probe?.desktopInstalled || openCodeProbePending || Date.now() < nextOpenCodeProbeAt) return;
+    const provider = agentHub.providers?.get("opencode");
+    if (!provider?.refreshProbe) return;
+    openCodeProbePending = true;
+    nextOpenCodeProbeAt = Date.now() + 30_000;
+    try {
+      await provider.refreshProbe({ discoveredOnly: true });
+      if (closed || provider.probe().transport !== "opencode_http") return;
+      agentHub.probeEngines({ force: true });
+      emitChange({ type: "engine_status_changed", engine: "opencode" });
+    } catch {
+      // Keep the existing read-only view when the desktop is unavailable.
+    } finally {
+      openCodeProbePending = false;
+    }
+  }
+
   function loadSingleSessionDetailWithOverlay(targetId, snap, engines, opts = {}) {
+    if (String(targetId).startsWith("opencode:")) void refreshOpenCodeReplyCapability(snap, targetId);
     const isAg = String(targetId || "").startsWith("antigravity:");
     if (isAg) {
       void refreshAntigravityInteraction(targetId);

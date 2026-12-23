@@ -33,7 +33,7 @@ import {
   formatCuaDispatchResult,
   spawnAsyncCli,
 } from "./cli-runner.js";
-import { buildOpenCodeAuthHeaders, createOpenCodeRpcRuntime } from "./opencode-rpc.js";
+import { buildOpenCodeAuthHeaders, createOpenCodeRpcRuntime, openCodeDirectoryHeaders } from "./opencode-rpc.js";
 import {
   buildLocalMcpStdioServer,
   buildOpenCodeLaunchInjection,
@@ -43,8 +43,44 @@ import {
 const loopbackUrlCaches = new Map();
 
 const execProbe = promisify(execFile);
+let windowsTaskList;
+
+async function readWindowsProcesses(run) {
+  const options = {
+    encoding: "utf8",
+    timeout: 2500,
+    windowsHide: true,
+    stdio: ["ignore", "pipe", "ignore"],
+  };
+  // tasklist can stall for seconds even with an image filter. Get-Process
+  // only needs the process name (without .exe) and PID. Keep the script static.
+  try {
+    const command = "Get-Process | Select-Object ProcessName,Id | ConvertTo-Csv -NoTypeInformation";
+    const { stdout } = await run("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", command], options);
+    return { stdout, suffix: ".exe" };
+  } catch {
+    const { stdout } = await run("tasklist", ["/fo", "csv", "/nh"], options);
+    return { stdout, suffix: "" };
+  }
+}
+
+// OpenCode and MiMo refresh concurrently. Only share the in-flight process
+// snapshot, never the set of matching PIDs or the resulting server URLs.
+async function findWindowsPids(imageNames, run) {
+  windowsTaskList ??= readWindowsProcesses(run).finally(() => { windowsTaskList = null; });
+  const { stdout, suffix } = await windowsTaskList;
+  const names = new Set(imageNames.map((name) => name.toLowerCase()));
+  const pids = new Set();
+  for (const line of stdout.split(/\r?\n/)) {
+    const match = line.match(/^"([^"]+)","(\d+)"/);
+    if (match && names.has(match[1].toLowerCase() + suffix)) pids.add(match[2]);
+  }
+  return pids;
+}
 
 export async function discoverLoopbackUrlsForProcess({
+  platform = PLATFORM,
+  run = execProbe,
   cacheKey = "opencode",
   winImageNames = ["opencode.exe"],
   lsofPattern = /\bopencode\b/i,
@@ -56,26 +92,13 @@ export async function discoverLoopbackUrlsForProcess({
   }
   const urls = [];
   try {
-    if (PLATFORM === "win32") {
-      const pids = new Set();
-      for (const imageName of winImageNames) {
-        try {
-          const { stdout: taskOut } = await execProbe(
-            "tasklist",
-            ["/fi", `imagename eq ${imageName}`, "/fo", "csv", "/nh"],
-            { encoding: "utf8", timeout: 1500, windowsHide: true, stdio: ["ignore", "pipe", "ignore"] }
-          );
-          for (const line of String(taskOut || "").split(/\r?\n/)) {
-            const m = line.match(/^"[^"]+","(\d+)"/);
-            if (m) pids.add(m[1]);
-          }
-        } catch {}
-      }
+    if (platform === "win32") {
+      const pids = await findWindowsPids(winImageNames, run);
       if (pids.size === 0) {
         loopbackUrlCaches.set(cacheKey, { at: now, urls: [] });
         return [];
       }
-      const { stdout: netOut } = await execProbe("netstat", ["-ano", "-p", "tcp"], {
+      const { stdout: netOut } = await run("netstat", ["-ano", "-p", "tcp"], {
         encoding: "utf8",
         timeout: 1500,
         windowsHide: true,
@@ -88,7 +111,7 @@ export async function discoverLoopbackUrlsForProcess({
         }
       }
     } else {
-      const { stdout: lsofOut } = await execProbe("lsof", ["-nP", "-iTCP", "-sTCP:LISTEN"], {
+      const { stdout: lsofOut } = await run("lsof", ["-nP", "-iTCP", "-sTCP:LISTEN"], {
         encoding: "utf8",
         timeout: 1500,
         windowsHide: true,
@@ -103,7 +126,8 @@ export async function discoverLoopbackUrlsForProcess({
       }
     }
   } catch {
-    loopbackUrlCaches.set(cacheKey, { at: now, urls: [] });
+    // A timed-out process lookup is not a confirmed empty result.
+    if (platform !== "win32") loopbackUrlCaches.set(cacheKey, { at: now, urls: [] });
     return [];
   }
   const deduped = Array.from(new Set(urls));
@@ -193,15 +217,15 @@ export function createOpenCodeAdapter({
     return Boolean(activeUrl);
   };
 
-  const candidateUrls = async () => {
+  const candidateUrls = async ({ discoveredOnly = false } = {}) => {
     if (Array.isArray(serverUrlsOverride)) return serverUrlsOverride.filter(Boolean);
     const envUrl = String(effectiveEnv.OPENCODE_SERVER_URL || effectiveEnv.OPENCODE_URL || "").trim();
     const list = [];
-    if (envUrl) list.push(envUrl.replace(/\/+$/, ""));
+    if (envUrl && !discoveredOnly) list.push(envUrl.replace(/\/+$/, ""));
     if (!hasMockTransport && typeof findBinOverride !== "function") {
       list.push(...await discoverOpenCodeLoopbackUrls());
     }
-    list.push("http://127.0.0.1:4096", "http://127.0.0.1:4097");
+    if (!discoveredOnly) list.push("http://127.0.0.1:4096", "http://127.0.0.1:4097");
     return Array.from(new Set(list));
   };
 
@@ -246,7 +270,7 @@ export function createOpenCodeAdapter({
     return "";
   };
 
-  const probeServerUrl = async ({ force = false } = {}) => {
+  const probeServerUrl = async ({ force = false, discoveredOnly = false } = {}) => {
     if (typeof probeServerOverride === "function") {
       const url = await probeServerOverride();
       cachedServerUrl = url ? String(url).replace(/\/+$/, "") : "";
@@ -256,7 +280,7 @@ export function createOpenCodeAdapter({
     const now = Date.now();
     if (!force && now - cachedServerAt < 5000) return cachedServerUrl;
     const authHeaders = buildOcAuthHeaders(effectiveEnv);
-    for (const base of await candidateUrls()) {
+    for (const base of await candidateUrls({ discoveredOnly })) {
       const matchedApiBase = await probeSessionApiBase(base, authHeaders);
       if (matchedApiBase) {
         cachedServerUrl = matchedApiBase;
@@ -264,6 +288,7 @@ export function createOpenCodeAdapter({
         return cachedServerUrl;
       }
     }
+    if (discoveredOnly) return "";
     cachedServerUrl = "";
     cachedServerAt = Date.now();
     return "";
@@ -282,6 +307,7 @@ export function createOpenCodeAdapter({
       return await rpcRuntime.respondToPermission(opts);
     },
     async refreshProbe(opts = {}) {
+      if (opts.discoveredOnly) return probeServerUrl({ force: true, discoveredOnly: true });
       await Promise.all([probeServerUrl({ force: true }), winState.refresh(opts)]);
     },
     probe() {
@@ -475,7 +501,7 @@ export function createOpenCodeAdapter({
             "content-type": "application/json",
             accept: "application/json",
             ...buildOcAuthHeaders(effectiveRunEnv),
-            ...(targetCwd ? { "x-opencode-directory": targetCwd } : {}),
+            ...openCodeDirectoryHeaders(targetCwd),
           };
           const createBody = {
             ...(title ? { title } : {}),
@@ -635,7 +661,7 @@ export function createOpenCodeAdapter({
           "content-type": "application/json",
           accept: "application/json",
           ...buildOcAuthHeaders(effectiveRunEnv),
-          ...(effectiveCwd ? { "x-opencode-directory": effectiveCwd } : {}),
+          ...openCodeDirectoryHeaders(effectiveCwd),
         };
         const ocModelObj =
           model && model.includes("/")
@@ -741,7 +767,7 @@ export function createOpenCodeAdapter({
             "content-type": "application/json",
             accept: "application/json",
             ...buildOcAuthHeaders(effectiveRunEnv),
-            ...(effectiveCwd ? { "x-opencode-directory": effectiveCwd } : {}),
+            ...openCodeDirectoryHeaders(effectiveCwd),
           };
           const res = await runFetch(`${activeUrl}/session/${encodeURIComponent(targetId)}/message${dirQuery}`, {
             method: "POST",

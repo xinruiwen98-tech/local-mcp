@@ -1107,7 +1107,8 @@ export function buildDetailVersion(merged, totalTurns, sourceMtimeMs = 0, source
   const asyncSig = bgTaskSig || subSig ? `:${bgTaskSig}/${subSig}` : "";
   const mt = Math.round(Number(sourceMtimeMs || merged?.sourceMtimeMs || merged?.mtimeMs || 0));
   const sz = Number(sourceSize || merged?.sourceSize || 0);
-  return `${mt}:${sz}:${Number(totalTurns || 0)}:${status}:${qLen}:${canStopBit}:${stopMode}:${permKey}:${errKey}${asyncSig}`;
+  const replySig = merged?.engine === "opencode" && merged.canReply ? ":reply" : "";
+  return `${mt}:${sz}:${Number(totalTurns || 0)}:${status}:${qLen}:${canStopBit}:${stopMode}:${permKey}:${errKey}${asyncSig}${replySig}`;
 }
 
 export function loadFullParsedDetailByEngine(

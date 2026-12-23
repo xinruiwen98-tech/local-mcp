@@ -16,6 +16,12 @@ const ORPHAN_IDLE_MIN_AGE_MS = 15_000;
 const URL_LINE_RE = /(https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\]):\d+)/i;
 const NON_TERMINAL_FINISH_REASONS = new Set(["tool-calls", "tool_calls", "unknown", "other"]);
 
+// All scoped requests already carry the percent-encoded directory in the URL.
+// Keep the legacy header only when the path is safe to send verbatim via fetch.
+export function openCodeDirectoryHeaders(cwd, name = "x-opencode-directory") {
+  return cwd && !/[^\x20-\x7e]/.test(cwd) ? { [name]: cwd } : {};
+}
+
 function normalizeDirKey(cwd) {
   const clean = String(cwd || "").trim();
   if (!clean) return "";
@@ -299,7 +305,7 @@ export function createOpenCodeRpcRuntime({
         headers: {
           accept: "application/json",
           ...buildAuthHeaders(env),
-          ...(cwd ? { [directoryHeader]: cwd } : {}),
+          ...openCodeDirectoryHeaders(cwd, directoryHeader),
         },
         signal: controller.signal,
       });
@@ -311,7 +317,7 @@ export function createOpenCodeRpcRuntime({
             headers: {
               accept: "application/json",
               ...buildAuthHeaders(env),
-              ...(cwd ? { [directoryHeader]: cwd } : {}),
+              ...openCodeDirectoryHeaders(cwd, directoryHeader),
             },
             signal: controller.signal,
           });
@@ -361,7 +367,7 @@ export function createOpenCodeRpcRuntime({
         headers: {
           accept: "application/json",
           ...buildAuthHeaders(env),
-          ...(cwd ? { [directoryHeader]: cwd } : {}),
+          ...openCodeDirectoryHeaders(cwd, directoryHeader),
         },
         signal: controller.signal,
       });
@@ -843,7 +849,7 @@ export function createOpenCodeRpcRuntime({
     }
 
     const dirQuery = cleanCwd ? `?directory=${encodeURIComponent(cleanCwd)}` : "";
-    const extraHeaders = cleanCwd ? { [directoryHeader]: cleanCwd } : {};
+    const extraHeaders = openCodeDirectoryHeaders(cleanCwd, directoryHeader);
     const dirRes = await openSseStream(dirKey, cleanUrl, `${cleanUrl}/event${dirQuery}`, extraHeaders, false, cleanCwd);
     return dirRes.ok;
   }
@@ -962,7 +968,7 @@ export function createOpenCodeRpcRuntime({
       "content-type": "application/json",
       accept: "application/json",
       ...buildAuthHeaders(env),
-      ...(cwd ? { [directoryHeader]: cwd } : {}),
+      ...openCodeDirectoryHeaders(cwd, directoryHeader),
     };
 
     let sid = String(sessionId || "").trim();
@@ -1351,7 +1357,7 @@ export function createOpenCodeRpcRuntime({
         headers: {
           accept: "application/json",
           ...buildAuthHeaders(env),
-          ...(effectiveCwd ? { [directoryHeader]: effectiveCwd } : {}),
+          ...openCodeDirectoryHeaders(effectiveCwd, directoryHeader),
         },
       }).catch(() => null);
       aborted = Boolean(res?.ok || res);
